@@ -6,6 +6,15 @@ tag-driven: the released version comes from the git `vYYMMDD` tag via hatch-vcs.
 
 ## Unreleased
 
+### Added
+
+- __MATLAB code is indexed.__ Every `.m` file becomes `file`, `module`, `class`
+  and `function` nodes with `defines`, `inherits`, `calls` and `references`
+  edges, using the grammar already shipped by `tree-sitter-language-pack`.
+  Calls bind by file name, `+pkg` and `@Class` folder, or a name that is unique
+  in the index; `*Test.m` files count as tests for `related_tests`. Simulink,
+  Live Scripts, `eval`/`feval` and `import` statements are not followed (#47).
+
 ### Changed
 
 - __Calls bind through their receiver, and shared-name guesses drop by

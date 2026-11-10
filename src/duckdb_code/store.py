@@ -580,9 +580,22 @@ class CodeStore:
         """
         if "/" in target or "\\" in target:
             return True
-        if PurePosixPath(target).suffix.lower() in _SOURCE_EXTENSIONS:
+        suffix = PurePosixPath(target).suffix.lower()
+        if suffix == ".m":
+            # ``.m`` is also the tail of a symbol (``pkg.m``): a path only when
+            # it names an indexed or existing file.
+            return self._is_indexed_file(target) or Path(target).is_file()
+        if suffix in _SOURCE_EXTENSIONS:
             return True
         return Path(target).is_file()
+
+    def _is_indexed_file(self, target: str) -> bool:
+        """True when ``target`` is a stored file path or the tail of one."""
+        row = self._con.execute(
+            "SELECT 1 FROM files WHERE path = ? OR path LIKE ? ESCAPE '\\' LIMIT 1",
+            [target, "%/" + target.replace("\\", "\\\\").replace("%", "\\%")],
+        ).fetchone()
+        return row is not None
 
     def _normalize_path(self, target: str) -> str:
         """Normalize a path target to the stored folder-relative POSIX form.

@@ -32,8 +32,8 @@ a page, so the two corpora share one database without crosstalk.
 
 Two parser families feed the same graph:
 
-- __Code (tree-sitter)__ — the Python and JavaScript/TypeScript extractors parse
-  source with tree-sitter and emit `file` / `module` / `class` / `function` /
+- __Code (tree-sitter)__ — the Python, JavaScript/TypeScript and MATLAB
+  extractors parse source with tree-sitter and emit `file` / `module` / `class` / `function` /
   `import` nodes plus the `defines` / `calls` / `inherits` / `references` /
   `imports` edges between them. Cross-file resolution is a global pass, so a
   call or import binds to the symbol it names across modules. The extractor
@@ -52,6 +52,46 @@ reconciled by comparing each file's stored `etag` against a freshly computed
 one. The global cross-file resolution re-runs so edges that bound to a changed
 file are re-resolved. The incremental result is identical to a full rebuild of
 the same on-disk state.
+
+## Indexing a MATLAB code base {#indexing-a-matlab-code-base}
+
+Every `.m` file is indexed as MATLAB, with no extra dependency or setting. The
+grammar ships with `tree-sitter-language-pack`.
+
+```shell
+$ duckdb-code index ./matlab-project --db code.duckdb
+$ duckdb-code report --db code.duckdb
+```
+
+What the graph holds:
+
+- __Nodes__ — one `file` and one `module` per file, a `class` per `classdef`,
+  and a `function` per function. The main function of `helper.m` is
+  `helper.helper`, a local or nested function is `helper.<name>`, and a method
+  is `<module>.<Class>.<method>`. The `+` of a package folder and the `@` of a
+  class folder are dropped from the module name, so `+geo/area.m` is
+  `geo.area`.
+- __Edges__ — `defines` (exact), `inherits` for `classdef Dog < Animal`, `calls`
+  for explicit calls including `obj@Base(args)`, and `references` for a literal
+  `@name` function handle. Every cross-file edge is best-effort.
+- __Resolution__ — MATLAB has no imports, so a call binds through the path: a
+  function of the same file first, then a dotted `pkg.fn` against the `+pkg`
+  and `@Class` folders, then a name that is unique in the index. A name that
+  binds to nothing is dropped, never guessed.
+- __Tests__ — a file named `<Thing>Test.m` counts as a test, so `related_tests`
+  finds the `matlab.unittest.TestCase` classes that exercise a function.
+
+What it does not do:
+
+- `A(1)` is an index or a call. The grammar cannot tell, so a name that the
+  function takes as a parameter, returns, or assigns is never a call; a
+  variable loaded from a file is invisible and may leave a stray edge.
+- `eval`, `feval`, `str2func`, command syntax (`hold on`) and `import`
+  statements are not followed.
+- Properties, enumerations and events are not nodes.
+- Simulink models (`.slx`, `.mdl`) and Live Scripts (`.mlx`) are not indexed.
+- `.m` is also the extension of Objective-C. Exclude those files with a
+  `.duckdbgraphignore` in a folder that mixes them.
 
 ## The query surface {#the-query-surface}
 

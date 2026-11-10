@@ -34,6 +34,7 @@ from duckdb_code.embedders import resolve_embedder
 from duckdb_code.etag import compute_etag
 from duckdb_code.extractors.base import Extraction
 from duckdb_code.extractors.markdown import _slug
+from duckdb_code.extractors.matlab import split_package_target
 from duckdb_code.extractors.python import (
     UNRESOLVED,
     split_attr_target,
@@ -280,14 +281,26 @@ def resolve_edges(
         src = node_by_id.get(edge.src_id)
         module_qn = by_path_module.get(src.path) if src else None
         is_js_ts = src is not None and src.language in _JS_TS_LANGUAGES
-        for dst_id, confidence in _resolve_scoped(
-            edge.kind,
-            _raw_target(edge.dst_id),
-            module_qn,
-            by_local,
-            by_last_segment,
-            is_js_ts,
-        ):
+        if src is not None and src.language == "matlab":
+            scoped = _resolve_matlab(
+                edge.kind,
+                _raw_target(edge.dst_id),
+                module_qn,
+                by_local,
+                by_last_segment,
+                node_by_id,
+                by_qn,
+            )
+        else:
+            scoped = _resolve_scoped(
+                edge.kind,
+                _raw_target(edge.dst_id),
+                module_qn,
+                by_local,
+                by_last_segment,
+                is_js_ts,
+            )
+        for dst_id, confidence in scoped:
             resolved.append(_bind(edge, dst_id, confidence))
             if confidence >= CONFIDENCE_UNIQUE_NAME:
                 bases.setdefault(edge.src_id, []).append(dst_id)
@@ -369,6 +382,9 @@ def _is_test_path(path: str) -> bool:
     # Strip all extensions so ``foo.test.ts`` -> ``foo.test`` -> ``foo``.
     base = stem.split(".", 1)[0]
     if base.startswith("test_") or base.endswith("_test"):
+        return True
+    # MATLAB unit-test classes are named ``<Thing>Test`` (case-sensitive).
+    if pure.suffix == ".m" and base.endswith("Test") and base != "Test":
         return True
     return ".test." in stem or ".spec." in stem
 
@@ -766,6 +782,16 @@ class _MemberResolver:
             return _resolve_scoped(
                 kind, raw, module_qn, self.by_local, self.by_last_segment, True
             )
+        if src is not None and src.language == "matlab":
+            return _resolve_matlab(
+                kind,
+                raw,
+                module_qn,
+                self.by_local,
+                self.by_last_segment,
+                self.node_by_id,
+                self.by_qn,
+            )
         receiver = split_self_target(raw)
         if receiver is not None:
             return self._self_member(kind, *receiver, src)
@@ -967,6 +993,96 @@ def _resolve_scoped(
             return [(suffix_hits[0], CONFIDENCE_UNIQUE_NAME)]
         return [(nid, CONFIDENCE_SUFFIX) for nid in suffix_hits]
     return []
+
+
+def _matlab_candidates(
+    name: str,
+    by_last_segment: dict[str, list[str]],
+    node_by_id: dict[str, Node],
+    by_qn: dict[str, list[str]],
+    kinds: tuple[str, ...],
+) -> list[str]:
+    """MATLAB class/function nodes whose last name segment is ``name``.
+
+    A constructor (a function named like its enclosing class) is left out: the
+    class itself is the target of a ``Dog(...)`` call or a ``< Dog`` base.
+    """
+    hits: list[str] = []
+    for nid in by_last_segment.get(name, []):
+        node = node_by_id.get(nid)
+        if node is None or node.language != "matlab" or node.kind not in kinds:
+            continue
+        if node.kind == "function":
+            parent = node.qualified_name.rpartition(".")[0]
+            if (
+                any(
+                    node_by_id[pid].kind == "class"
+                    for pid in by_qn.get(parent, [])
+                    if pid in node_by_id
+                )
+                and parent.rpartition(".")[2] == node.name
+            ):
+                continue
+        hits.append(nid)
+    return hits
+
+
+def _resolve_matlab(
+    kind: str,
+    raw: str,
+    module_qn: str | None,
+    by_local: dict[tuple[str, str], list[str]],
+    by_last_segment: dict[str, list[str]],
+    node_by_id: dict[str, Node],
+    by_qn: dict[str, list[str]],
+) -> list[tuple[str, float]]:
+    """Resolve an inherits/calls/references edge of a MATLAB node.
+
+    MATLAB has no imports; a call binds through the path. The order is a local
+    function of the same file (0.90), a dotted ``pkg.fn`` against the ``+pkg``
+    and ``@Class`` scopes of the qualified names (0.95 on a single hit), then a
+    name that is unique in the index (0.75). A member call on a value of
+    unknown class (``attr::``) is a shared-name guess among MATLAB functions.
+    Anything else binds to nothing and the edge is dropped.
+    """
+    kinds = ("class",) if kind == "inherits" else ("class", "function")
+    dotted = split_package_target(raw)
+    if dotted is not None:
+        pkg, _, tail = dotted.rpartition(".")
+        package_fn = f"{pkg}.{tail}.{tail}"
+        member = f"{pkg}.{tail}"
+        candidates = _matlab_candidates(tail, by_last_segment, node_by_id, by_qn, kinds)
+        for wanted in (package_fn, member):
+            hits = [
+                nid
+                for nid in candidates
+                if node_by_id[nid].qualified_name == wanted
+                or node_by_id[nid].qualified_name.endswith(f".{wanted}")
+            ]
+            if hits:
+                confidence = CONFIDENCE_IMPORT if len(hits) == 1 else CONFIDENCE_SUFFIX
+                return [(nid, confidence) for nid in hits]
+        return []
+    member_name = split_attr_target(raw)
+    if member_name is not None:
+        hits = _matlab_candidates(
+            member_name, by_last_segment, node_by_id, by_qn, ("function",)
+        )
+        if len(hits) == 1:
+            return [(hits[0], CONFIDENCE_UNIQUE_NAME)]
+        if 1 < len(hits) <= _SUFFIX_FANOUT_CAP:
+            return [(nid, CONFIDENCE_SUFFIX) for nid in hits]
+        return []
+    if module_qn is not None:
+        local = [
+            nid
+            for nid in by_local.get((module_qn, raw), [])
+            if node_by_id[nid].kind in kinds
+        ]
+        if len(local) == 1:
+            return [(local[0], CONFIDENCE_SAME_MODULE)]
+    hits = _matlab_candidates(raw, by_last_segment, node_by_id, by_qn, kinds)
+    return [(hits[0], CONFIDENCE_UNIQUE_NAME)] if len(hits) == 1 else []
 
 
 def _resolve_js_specifier(

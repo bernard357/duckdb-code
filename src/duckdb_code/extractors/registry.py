@@ -1,11 +1,12 @@
 """Resolve a language name to an :class:`Extractor` instance.
 
 The registry is keyed by *language* (``"python"``, ``"javascript"``,
-``"typescript"``); the indexer detects a file's language from its extension via
-:func:`detect_language` and resolves the matching extractor. Factories defer the
-heavy ``tree_sitter_language_pack`` import (and the extractor modules
-themselves) to call time, so an unused grammar is never loaded and the registry
-module imports cleanly even before those extractor modules land.
+``"typescript"``, ``"matlab"``); the indexer detects a file's language from its
+extension via :func:`detect_language` and resolves the matching extractor.
+Factories defer the heavy ``tree_sitter_language_pack`` import (and the
+extractor modules themselves) to call time, so an unused grammar is never
+loaded and the registry module imports cleanly even before those extractor
+modules land.
 
 Contributors add a language by registering an extractor factory and, optionally,
 new extensions via :func:`register_extension`, keeping the core free of heavy
@@ -32,6 +33,7 @@ EXTENSION_LANGUAGE: dict[str, str] = {
     ".tsx": "typescript",
     ".md": "markdown",
     ".markdown": "markdown",
+    ".m": "matlab",
 }
 
 
@@ -99,7 +101,14 @@ def _markdown_factory() -> Extractor:
     return MarkdownExtractor()
 
 
+def _matlab_factory() -> Extractor:
+    from duckdb_code.extractors.matlab import MatlabExtractor
+
+    return MatlabExtractor()
+
+
 register_extractor("python", _python_factory)
 register_extractor("javascript", _js_factory)
 register_extractor("typescript", _ts_factory)
 register_extractor("markdown", _markdown_factory)
+register_extractor("matlab", _matlab_factory)

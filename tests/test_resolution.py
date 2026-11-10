@@ -709,3 +709,91 @@ def test_a_name_imported_twice_to_one_target_is_not_ambiguous():
     assert [(e.dst_id, e.confidence) for e in calls] == [
         ("class:pkg.store.CodeStore@pkg/store.py:2", 0.90)
     ]
+
+
+def _matlab_node(kind, qn, path, line=1):
+    return _node(kind, qn, path, line, language="matlab")
+
+
+def _matlab_resolve(nodes, edges):
+    return resolve_edges(nodes, edges)
+
+
+def _matlab_targets(resolved, kind="calls"):
+    return {(e.src_id, e.dst_id, e.resolution) for e in _edges_of_kind(resolved, kind)}
+
+
+def test_matlab_local_function_binds_in_its_module():
+    mod = _matlab_node("module", "top", "top.m")
+    main = _matlab_node("function", "top.top", "top.m")
+    local = _matlab_node("function", "top.twice", "top.m", 6)
+    edges = [_unresolved(main.node_id, "twice", "calls", "top.m")]
+    resolved = _matlab_resolve([mod, main, local], edges)
+    calls = _edges_of_kind(resolved, "calls")
+    assert [(e.dst_id, e.confidence) for e in calls] == [(local.node_id, 0.90)]
+
+
+def test_matlab_file_stem_binds_across_files_by_unique_name():
+    helper_mod = _matlab_node("module", "helper_log", "helper_log.m")
+    helper = _matlab_node("function", "helper_log.helper_log", "helper_log.m")
+    run_mod = _matlab_node("module", "run", "run.m")
+    edges = [_unresolved(run_mod.node_id, "helper_log", "calls", "run.m")]
+    resolved = _matlab_resolve([helper_mod, helper, run_mod], edges)
+    calls = _edges_of_kind(resolved, "calls")
+    # The module of the same name is not a target; only the function is.
+    assert [(e.dst_id, e.confidence) for e in calls] == [(helper.node_id, 0.75)]
+
+
+def test_matlab_constructor_call_and_base_bind_to_the_class():
+    animal_mod = _matlab_node("module", "Animal", "Animal.m")
+    animal = _matlab_node("class", "Animal.Animal", "Animal.m")
+    ctor = _matlab_node("function", "Animal.Animal.Animal", "Animal.m", 7)
+    dog_mod = _matlab_node("module", "Dog", "Dog.m")
+    dog = _matlab_node("class", "Dog.Dog", "Dog.m")
+    run_mod = _matlab_node("module", "run", "run.m")
+    nodes = [animal_mod, animal, ctor, dog_mod, dog, run_mod]
+    edges = [
+        _unresolved(dog.node_id, "Animal", "inherits", "Dog.m"),
+        _unresolved(run_mod.node_id, "Animal", "calls", "run.m"),
+    ]
+    resolved = _matlab_resolve(nodes, edges)
+    assert {e.dst_id for e in _edges_of_kind(resolved, "inherits")} == {animal.node_id}
+    assert {e.dst_id for e in _edges_of_kind(resolved, "calls")} == {animal.node_id}
+
+
+def test_matlab_package_call_binds_through_the_plus_folder():
+    area_mod = _matlab_node("module", "proj.geo.area", "proj/+geo/area.m")
+    area = _matlab_node("function", "proj.geo.area.area", "proj/+geo/area.m")
+    other = _matlab_node("function", "proj.misc.area.area", "proj/+misc/area.m")
+    run_mod = _matlab_node("module", "run", "run.m")
+    edges = [_unresolved(run_mod.node_id, "mpkg::geo.area", "calls", "run.m")]
+    resolved = _matlab_resolve([area_mod, area, other, run_mod], edges)
+    calls = _edges_of_kind(resolved, "calls")
+    assert [(e.dst_id, e.confidence) for e in calls] == [(area.node_id, 0.95)]
+
+
+def test_matlab_class_scope_call_binds_to_the_method():
+    cls = _matlab_node("class", "Shape.Shape.Shape", "@Shape/Shape.m")
+    method = _matlab_node("function", "Shape.Shape.Shape.create", "@Shape/Shape.m", 5)
+    run_mod = _matlab_node("module", "run", "run.m")
+    edges = [_unresolved(run_mod.node_id, "mpkg::Shape.create", "calls", "run.m")]
+    resolved = _matlab_resolve([cls, method, run_mod], edges)
+    assert [e.dst_id for e in _edges_of_kind(resolved, "calls")] == [method.node_id]
+
+
+def test_matlab_member_call_binds_a_unique_method():
+    method = _matlab_node("function", "Animal.Animal.speak", "Animal.m", 10)
+    run_mod = _matlab_node("module", "run", "run.m")
+    edges = [_unresolved(run_mod.node_id, "attr::speak", "calls", "run.m")]
+    resolved = _matlab_resolve([method, run_mod], edges)
+    calls = _edges_of_kind(resolved, "calls")
+    assert [(e.dst_id, e.confidence) for e in calls] == [(method.node_id, 0.75)]
+
+
+def test_matlab_unresolved_name_is_dropped():
+    run_mod = _matlab_node("module", "run", "run.m")
+    edges = [
+        _unresolved(run_mod.node_id, "fprintf", "calls", "run.m"),
+        _unresolved(run_mod.node_id, "mpkg::nothing.here", "calls", "run.m"),
+    ]
+    assert _edges_of_kind(_matlab_resolve([run_mod], edges), "calls") == []

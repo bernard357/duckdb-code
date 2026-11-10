@@ -54,3 +54,9 @@ def test_register_extension_normalizes(monkeypatch):
     register_extension("PYX", "python")
     assert EXTENSION_LANGUAGE[".pyx"] == "python"
     assert detect_language("mod.PYX") == "python"
+
+
+def test_matlab_extension_and_extractor():
+    assert detect_language("a/b/c.m") == "matlab"
+    assert detect_language("a/b/C.M") == "matlab"
+    assert resolve_extractor("matlab").language == "matlab"

@@ -676,3 +676,60 @@ def test_index_build_restores_the_garbage_collector(tmp_path, monkeypatch):
         index_folder(store, FIXTURE, rebuild=True)
     assert gc.isenabled()
     store.close()
+
+
+MATLAB_FIXTURE = Path(__file__).parent / "fixtures" / "matlab"
+
+
+def test_index_matlab_folder_and_impact(tmp_path):
+    store = _store(tmp_path)
+    report = index_folder(store, MATLAB_FIXTURE)
+    assert report.languages == {"matlab": report.indexed}
+    assert report.skipped == 0
+    result = store.impact("top.top")
+    affected = {n.node.qualified_name for n in result.affected}
+    # run_all.m calls and references top; TopTest.testTop calls it.
+    assert "run_all" in affected
+    assert "TopTest.TopTest.testTop" in affected
+    store.close()
+
+
+def test_index_matlab_folder_resolves_inheritance_and_packages(tmp_path):
+    store = _store(tmp_path)
+    index_folder(store, MATLAB_FIXTURE)
+    rows = store._con.execute(
+        "SELECT s.qualified_name, d.qualified_name, e.kind FROM edges e "
+        "JOIN nodes s ON s.node_id = e.src_id "
+        "JOIN nodes d ON d.node_id = e.dst_id "
+        "WHERE e.kind IN ('inherits', 'calls')"
+    ).fetchall()
+    assert ("Dog.Dog", "Animal.Animal", "inherits") in rows
+    assert ("run_all", "geo.area.area", "calls") in rows
+    assert ("top.top", "top.twice", "calls") in rows
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("TopTest.m", True),
+        ("src/TopTest.m", True),
+        ("top.m", False),
+        ("latest.py", False),
+        ("test_top.py", True),
+    ],
+)
+def test_is_test_path_matlab_suffix(path, expected):
+    from duckdb_code.indexer import _is_test_path
+
+    assert _is_test_path(path) is expected
+
+
+def test_matlab_file_target_is_a_path_but_a_dotted_m_symbol_is_not(tmp_path):
+    store = _store(tmp_path)
+    index_folder(store, MATLAB_FIXTURE)
+    assert store._is_path_target("top.m")
+    assert store._is_path_target("+geo/area.m")
+    # ``pkg.m`` is a symbol unless a file of that name is indexed.
+    assert not store._is_path_target("pkg.m")
+    store.close()
