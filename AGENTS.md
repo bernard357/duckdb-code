@@ -37,6 +37,8 @@ The package lives in `src/duckdb_code/`: `store.py` (the `CodeStore` API), `inde
 
 - Markdown is linted by markdownlint (`make lint`): use underscores for emphasis (`_text_`), not asterisks.
 - Releases are tag-driven: the version comes from the git `vYYMMDD` tag via hatch-vcs, and pushing a tag publishes to PyPI.
+- Never auto-commit or auto-stage — stage specific files only.
+- Always load the `write-git-commit` skill before committing — it drafts the message, shows it, and waits for approval.
 
 ## Pointers
 
